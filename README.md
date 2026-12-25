@@ -1,154 +1,172 @@
 # Rescue Rover
 
-An autonomous RC car that finds a stuck RC car and pushes it free. A YOLOv8 model finds the stuck car in the camera feed, a PD controller steers toward it, and a forward-facing TF-Luna LiDAR measures the distance to decide when to slow down and push.
+An autonomous RC car that finds a stuck RC car and, eventually, pushes it free. A Raspberry Pi on the car streams video to a laptop, YOLOv8 finds the target, and a PD controller steers the rover to it.
 
 > **Status: in progress.**
-> - Done: drive-by-wire (laptop → Pi → servo/ESC), tested on the car. RC-car detector trained (YOLOv8n). TF-Luna LiDAR wired to the Pi and reading distances.
-> - Next: connect detection + LiDAR to the control loop, dry-run without the car, then end-to-end on the car.
+> - **Working on the hardware:** steering over WiFi, ESC calibration, live camera stream, TF-Luna LiDAR readings.
+> - **Written, tested only in simulation:** the autonomous follow loop (detect, steer, approach, stop).
+> - **Not built yet:** using the LiDAR while driving, searching for the target, pushing it free.
 
-## System architecture
+## How it works
 
 ```
-                 ┌──────────────────────── Laptop ────────────────────────┐
-                 │  YOLOv8n detector ──► box center error ──► PD steering │
- Pi camera ──────►  (best.pt)          box size (fallback) ┐              │
- (video stream)  │                                          ├─► throttle   │
-                 │  LiDAR distance (when on target) ───────┘   + state    │
-                 │                    SEARCH → APPROACH → PUSH  machine   │
-                 └───────────────▲──────────────────────────┬─────────────┘
-                 dist,strength   │ UDP :5006          UDP :5005 │ steer_us,throttle_us
-                                 │                              ▼
-                 ┌──────────────────── Raspberry Pi Zero 2W ──────────────┐
-                 │  lidar.py  ◄── UART /dev/serial0 ── TF-Luna             │
-                 │  receiver.py ──► PCA9685 (I²C 0x40) ──► servo + ESC     │
-                 │  safety: timeout → neutral; obstacle < 20 cm → stop     │
-                 └────────────────────────────────────────────────────────┘
+ Raspberry Pi Zero 2W (on the car)              Laptop
+ ┌──────────────────────────────┐     ┌──────────────────────────────┐
+ │ cam.py       Pi camera ──────┼────►│ autonomy.py                  │
+ │              HTTP :8000/video│     │   YOLOv8s finds the RC car   │
+ │                              │     │   PD controller ► steering   │
+ │ pi_drive.py ◄────────────────┼─────┤   box size ► drive or stop   │
+ │   │          UDP :5005       │     └──────────────────────────────┘
+ │   │     "steer_us,throttle_us"
+ │   └► PCA9685 ► servo + ESC   │
+ │                              │
+ │ TF-Luna LiDAR (reads, not    │
+ │ used by the driving code yet)│
+ └──────────────────────────────┘
 ```
 
-**Why it's split this way:** the Pi Zero 2W is too slow to run YOLOv8n at a useful frame rate, so detection and control run on the laptop. The Pi handles I/O (camera, LiDAR, PWM) plus the safety checks that must not depend on WiFi latency.
+The Pi Zero 2W is too slow to run YOLO at a useful rate, so detection and control run on the laptop. The Pi handles the camera, the motor signals, and the one safety check that can't depend on WiFi: if commands stop arriving, it stops the car.
 
-### Control loop (per frame)
+### The control loop (`autonomy.py`)
 
-1. **Detect.** Pick the highest-confidence `RC Car` box, smoothed with an EMA.
-2. **Steer.** `error = (box_cx − W/2) / (W/2)` → PD controller → clamp → pulse width (center 1600 µs, full left 2000 µs, full right ~1200 µs).
-3. **Range.** If the frame center is inside the box and LiDAR strength > 100, use the LiDAR distance. Otherwise estimate from box height.
-4. **Throttle + state.**
-   - **SEARCH:** no target, so spin slowly. After a full turn, drive forward and stop before walls (LiDAR).
-   - **APPROACH:** cruise when far, slow when close.
-   - **PUSH:** at about 25 cm (the edge of the TF-Luna's 20 cm blind zone), commit to a fixed push throttle for a set time.
-5. **Send** `steer_us,throttle_us` to the Pi at 50 Hz.
+1. **Grab the newest frame.** Older frames are dropped so the car never reacts to stale video.
+2. **Detect.** Run YOLO and keep the most confident RC car box.
+3. **Measure the error.** `error = (box_center - frame_center) / (frame_width / 2)`, from -1 (left edge) to +1 (right edge), smoothed between frames.
+4. **Steer.** `steer = KP * error + KD * d(error)/dt`, clamped to ±1 and mapped to 1200-2000 µs around a 1600 µs center.
+5. **Drive or stop.** Drive forward at a fixed speed until the box fills 55% of the frame height, then stop.
+6. **Send** `steer_us,throttle_us` to the Pi on every pass, even when stopped.
+
+### Safety stops
+
+| Condition | Where | Result |
+|---|---|---|
+| Space bar, or not started yet | Laptop | Neutral |
+| No new video for 0.4 s | Laptop | Neutral |
+| Target not seen for 0.4 s | Laptop | Neutral |
+| Target is close | Laptop | Motor off, wheels stay on target |
+| No command for 0.4 s | Pi | Neutral |
+| Throttle above 1650 µs (30%) | Pi | Clamped |
+
+There is **no obstacle detection yet**. The rover only reacts to its target.
 
 ## Hardware
 
 | Part | Role | Connection |
 |---|---|---|
-| Raspberry Pi Zero 2W | Onboard I/O, safety, WiFi hotspot | — |
-| Pi camera module (budget CSI camera) | Video for detection | CSI ribbon (22-pin) |
-| Benewake TF-Luna LiDAR | Forward range to target / obstacles (0.2–8 m, 2° FOV) | UART: sensor 1→Pi 4 (5V), 2→Pi 8 (TX), 3→Pi 10 (RX), 4→Pi 9 (GND); pins 5/6 unused |
-| PCA9685 16-ch PWM driver | Servo + ESC pulses at 50 Hz | I²C 0x40: Pi pins 1 (3V3), 3 (SDA), 5 (SCL), 6 (GND) |
-| Steering servo | Steering | PCA9685 ch0; centers at ~1600 µs on this car |
-| Hobbywing ESC + brushless motor | Drive | PCA9685 ch1; neutral 1500 µs |
-| Laptop | Detection + control | WiFi (joined to the Pi's hotspot) |
+| Raspberry Pi Zero 2W | Camera, motor signals, WiFi hotspot | |
+| Pi camera (budget CSI module) | Video, 640x480 at 15 fps | CSI ribbon |
+| PCA9685 PWM driver | Servo and ESC pulses at 50 Hz | I²C `0x40`: Pi pins 1 (3V3), 3 (SDA), 5 (SCL), 6 (GND) |
+| Steering servo | Steering, centers at ~1600 µs on this car | PCA9685 channel 0 |
+| Hobbywing ESC + brushless motor | Drive, neutral at 1500 µs | PCA9685 channel 1 |
+| Benewake TF-Luna LiDAR | Distance, 0.2-8 m | UART: sensor 1→Pi 4 (5V), 2→Pi 8, 3→Pi 10, 4→Pi 9 (GND) |
+| Laptop | Detection and control | Joins the Pi's hotspot |
 
-## Tech stack
+The PCA9685 chip runs on 3.3 V from the Pi. The servo is powered separately by the ESC's 5-6 V output through the board's V+ rail, so the car battery must be connected and the ESC switched on.
 
-| Layer | Tools |
-|---|---|
-| Detection | Ultralytics YOLOv8n, PyTorch, OpenCV |
-| Dataset & training | Roboflow (labeling, versions), Google Colab (GPU training) |
-| Control | Python: PD controller, EMA smoothing, state machine |
-| Pi I/O | `adafruit-circuitpython-pca9685` + Blinka (I²C), raw `termios`/`os` serial for the TF-Luna (no pyserial; the Pi is offline as a hotspot) |
-| Transport | UDP sockets: commands on :5005, LiDAR telemetry on :5006 |
-| OS | Raspberry Pi OS (Debian trixie), Bluetooth disabled so the PL011 UART drives GPIO14/15 |
-| Planned | Port the Pi-side code to C/C++ |
+## Files
 
-## Repository layout
-
-Current files are at the repo root. The planned layout as the project grows:
-
-```
-autonomous-rc-car/
-├── pi/
-│   ├── receiver.py        # UDP commands → PCA9685, timeout failsafe (from pi_receiver.py)
-│   ├── lidar.py           # TF-Luna frame parser + UDP telemetry
-│   └── safety.py          # obstacle stop, neutral on link loss
-├── laptop/
-│   ├── detector.py        # YOLOv8n wrapper, target selection, smoothing
-│   ├── controller.py      # PD steering, range fusion, throttle, state machine
-│   ├── main.py            # camera in → control out, debug overlay
-│   └── teleop.py          # manual WASD driving (from laptop_controller.py)
-├── tools/
-│   ├── hobbywing_setup.py # ESC calibration
-│   ├── pca_min_test.py    # PCA9685 sanity check
-│   ├── luna_test.py       # TF-Luna serial test
-│   └── lidar_scan/        # servo-sweep 2D scanner experiment
-├── data/
-│   └── dataset.csv        # logged manual-driving commands
-└── README.md              # model weights live in Drive, not in git
-```
-
-## Detection model
-
-Labeled in Roboflow (single class: `RC Car`) and trained two ways:
-
-| | YOLOv8n (Colab / Ultralytics) | YOLOv8s (Roboflow-hosted) |
+| File | Runs on | What it does |
 |---|---|---|
-| Dataset version | v2: 17 train / 4 val images | v3: 199 train / 56 val / 29 test images |
-| Training | COCO-pretrained `yolov8n.pt`, 100 epochs, 640 px, AdamW (auto) | Roboflow Train |
-| Validation | mAP50 **0.995**, mAP50-95 **0.871** (P 0.996, R 1.0) | mAP50 **90.1%**, mAP50-95 **84.1%** |
-| Test | — | mAP50 100%, mAP50-95 95.8% (see caveat) |
-| Weights | `best.pt`, 3.0M params, 8.1 GFLOPs, 6.3 MB | Roboflow hosted inference |
-
-**How to read these numbers:**
-- The YOLOv8n validation score comes from **4 images**, so it isn't a reliable estimate. Across training epochs, val mAP50-95 swung between 0.07 and 0.87.
-- The YOLOv8s **test** score is inflated by **train/test leakage**: the dataset was split by frame, so adjacent frames from the same video ended up in both train and test. The 84.1% validation mAP50-95 is the more honest figure.
-- **Next step:** re-split by recording session and evaluate on freshly recorded footage.
+| `autonomy.py` | Laptop | Detection, steering, throttle and the on-screen overlay |
+| `best.pt` | Laptop | YOLOv8s weights used by `autonomy.py` |
+| `laptop_controller.py` | Laptop | Manual WASD driving |
+| `pi_drive.py` | Pi | Turns UDP commands into servo and ESC pulses, with timeout and speed cap |
+| `esc_calibrate.py` | Pi | Step-by-step ESC throttle calibration |
+| `pca_min_test.py` | Pi | PCA9685 sanity check |
+| `pi_receiver.py` | Pi | Older receiver, replaced by `pi_drive.py`. Still the one that logs `dataset.csv` |
+| `hobbywing_setup.py` | Pi | Older ESC calibration, replaced by `esc_calibrate.py` |
+| `dataset.csv` | | Logged manual-driving commands |
 
 ## Setup
 
-On the Pi:
+**Laptop** (install while online, the Pi's hotspot has no internet):
 
 ```bash
-# I²C (PCA9685) and UART (TF-Luna)
-sudo raspi-config        # Interface Options: enable I2C; Serial Port: login shell No, hardware Yes
-echo "dtoverlay=disable-bt" | sudo tee -a /boot/firmware/config.txt
-sudo systemctl disable hciuart && sudo reboot
-ls -l /dev/serial0       # should point to ttyAMA0
-i2cdetect -y 1           # should show 0x40
-
-stty -F /dev/serial0 115200 raw -echo
-python3 luna_test.py     # TF-Luna distances
-python3 hobbywing_setup.py   # first time only, wheels off the ground
-python3 pi_receiver.py
+pip install ultralytics opencv-python pygame
 ```
 
-On the laptop:
+**Pi:** enable I²C in `sudo raspi-config`, check that `i2cdetect -y 1` shows `40`, then install the PCA9685 library:
 
 ```bash
-pip install pygame ultralytics opencv-python
-python3 laptop_controller.py   # manual driving; set UDP_IP to the Pi's IP
+pip install adafruit-circuitpython-pca9685 adafruit-blinka
 ```
+
+**ESC, first time only.** Keep the wheels off the ground and follow the prompts:
+
+```bash
+python3 esc_calibrate.py
+```
+
+## Running it
+
+Keep the wheels off the ground until steering and stopping are verified.
+
+1. Pi, terminal 1: start the camera stream (`cam.py`), served at `http://<pi-ip>:8000/video`.
+2. Pi, terminal 2: `python3 pi_drive.py`. Wait for `Armed!`, then switch the ESC on.
+3. Laptop, on the Pi's hotspot: `python3 autonomy.py`. The Pi's address is set by `PI` at the top (default `10.42.0.1`).
+4. Click the video window and use the keys:
+
+| Key | Action |
+|---|---|
+| `1` | Steering only, motor off |
+| `2` | Steering and throttle |
+| `Space` | Stop |
+| `+` / `-` | Speed up / down by 2% |
+| `q` | Quit |
+
+After pressing `2` the rover drives itself.
+
+To drive by hand instead, set `UDP_IP` in `laptop_controller.py` to the Pi's address and run it in place of `autonomy.py`.
+
+### Tuning
+
+Constants are at the top of `autonomy.py`.
+
+| Symptom | Change |
+|---|---|
+| Weaves left and right | Lower `KP` |
+| Turns too slowly | Raise `KP` |
+| Stops too early / too late | Raise / lower `STOP_SIZE` |
+| Chases things that aren't RC cars | Raise `CONF` |
+| Steers away from the target | Flip the sign of `SPAN * steer` |
+
+## Detection model
+
+`best.pt` is a YOLOv8s (11.1M parameters, 28.6 GFLOPs, 22.5 MB) trained on Roboflow in September 2026 with three classes: `RC Car`, `RC_Car_Stuck` and `toy-car`. The follow loop currently accepts all three.
+
+**It isn't reliable yet.** The metrics stored in the file are near perfect (mAP50 0.995, mAP50-95 0.981), but a spot check on photos from outside the dataset shows false positives:
+
+| Image | Result |
+|---|---|
+| RC car | `RC Car`, 0.97 |
+| Bicycle, two photos | `RC Car`, 0.89-0.93 |
+| Bedroom with no RC car, from the rover's camera | `RC Car`, 0.66 |
+
+The likely causes are that the model has seen few or no images without a car, and that the scores come from frames very similar to the training set. An earlier dataset version (199 train / 56 val / 29 test) was split frame by frame, so neighbouring video frames landed in both train and test.
+
+**Until it is retrained,** set `CONF` to about 0.85 and keep bicycles out of view.
+
+An earlier YOLOv8n (3.0M parameters) was trained in Colab on 17 images. It is smaller and faster, but its validation set had only 4 images.
 
 ## Roadmap
 
-- [x] PCA9685 bring-up and ESC calibration
-- [x] Manual teleop over UDP with command logging
-- [x] Label dataset and train a YOLOv8 model (Roboflow + Colab)
-- [x] TF-Luna LiDAR wired and reading on the Pi
-- [ ] Stream the Pi camera to the laptop
-- [ ] LiDAR telemetry over UDP + Pi-side obstacle stop
-- [ ] Proportional pulse-width protocol (replace `L/R/F/B`) with a timeout failsafe
-- [ ] Dry-run mode for the receiver (log pulses, no PCA9685)
-- [ ] PD steering + LiDAR/box-size throttle + SEARCH/APPROACH/PUSH state machine
-- [ ] Re-split the dataset by session and evaluate on unseen footage
-- [ ] End-to-end test on the car; tune gains
+- [x] PCA9685 bring-up and manual driving over UDP
+- [x] ESC calibration
+- [x] TF-Luna LiDAR reading on the Pi
+- [x] Live camera stream to the laptop
+- [x] Proportional steering and throttle commands with a timeout failsafe
+- [x] Follow loop: detect, PD steering, approach, stop (simulation)
+- [ ] Follow loop on the car, tune the gains
+- [ ] Retrain with car-free images, split by recording session
+- [ ] LiDAR distance in the loop, plus obstacle stop
+- [ ] Search when no target is visible
+- [ ] Follow only `RC_Car_Stuck`, then push it free
 - [ ] Port the Pi-side code to C/C++
-- [ ] v2: 360° LiDAR + SLAM for room-scale search
 
 ## Known issues
 
-- `pi_receiver.py` opens `dataset.csv` in write mode, so each run overwrites the previous log.
-- Steering and throttle are all-or-nothing until the proportional protocol lands.
-- The detection metrics aren't trustworthy yet (tiny validation set, frame-level leakage).
-- The TF-Luna can't read under ~20 cm, so the push phase is open-loop.
-- Training notebooks and weights aren't in this repo yet.
+- `cam.py` isn't in this repo yet, so the camera step can't be reproduced from here.
+- `best.pt` mistakes bicycles and some indoor scenes for RC cars (see above).
+- `laptop_controller.py` still has an old hard-coded Pi address.
+- `pi_receiver.py` has no timeout, sends full throttle on `W`, and overwrites `dataset.csv` on every run. Use `pi_drive.py` for driving.
+- The TF-Luna can't measure below about 20 cm, so the final push will need fixed timing or another sensor.
