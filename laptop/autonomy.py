@@ -2,6 +2,7 @@
 Click the video window, then:  1 = steering only   2 = steering + throttle
                                SPACE = stop        +/- = speed      q = quit"""
 import socket, threading, time
+from pathlib import Path
 import cv2
 import torch
 from ultralytics import YOLO
@@ -33,7 +34,7 @@ def camera():
         time.sleep(0.5)
 
 
-model = YOLO("best.pt")
+model = YOLO(str(Path(__file__).with_name("best.pt")))   # sits next to this script
 device = "mps" if torch.backends.mps.is_available() else "cpu"
 car_ids = [i for i, n in model.names.items() if "car" in n.lower()] or None
 threading.Thread(target=camera, daemon=True).start()
