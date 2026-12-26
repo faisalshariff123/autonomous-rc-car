@@ -1,6 +1,6 @@
 import pygame, socket, time
 
-UDP_IP   = "10.0.0.140"  # , Pi IP 
+UDP_IP   = "10.42.0.1"  # , Pi IP 
 UDP_PORT = 5005
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
