@@ -65,17 +65,22 @@ The PCA9685 chip runs on 3.3 V from the Pi. The servo is powered separately by t
 
 ## Files
 
-| File | Runs on | What it does |
-|---|---|---|
-| `autonomy.py` | Laptop | Detection, steering, throttle and the on-screen overlay |
-| `best.pt` | Laptop | YOLOv8s weights used by `autonomy.py` |
-| `laptop_controller.py` | Laptop | Manual WASD driving |
-| `pi_drive.py` | Pi | Turns UDP commands into servo and ESC pulses, with timeout and speed cap |
-| `esc_calibrate.py` | Pi | Step-by-step ESC throttle calibration |
-| `pca_min_test.py` | Pi | PCA9685 sanity check |
-| `pi_receiver.py` | Pi | Older receiver, replaced by `pi_drive.py`. Still the one that logs `dataset.csv` |
-| `hobbywing_setup.py` | Pi | Older ESC calibration, replaced by `esc_calibrate.py` |
-| `dataset.csv` | | Logged manual-driving commands |
+```
+laptop/                    run on the laptop
+├── autonomy.py            detection, steering, throttle, on-screen overlay
+├── laptop_controller.py   manual WASD driving
+└── best.pt                YOLOv8s weights used by autonomy.py
+pi/                        run on the Raspberry Pi
+├── cam.py                 camera stream on port 8000
+├── pi_drive.py            UDP commands to servo and ESC pulses, with timeout and speed cap
+├── esc_calibrate.py       step-by-step ESC throttle calibration
+└── pca_min_test.py        PCA9685 sanity check
+data/
+└── dataset.csv            logged manual-driving commands
+legacy/                    replaced, kept for reference
+├── pi_receiver.py         older receiver, replaced by pi/pi_drive.py
+└── hobbywing_setup.py     older ESC calibration, replaced by pi/esc_calibrate.py
+```
 
 ## Setup
 
@@ -94,16 +99,16 @@ pip install adafruit-circuitpython-pca9685 adafruit-blinka
 **ESC, first time only.** Keep the wheels off the ground and follow the prompts:
 
 ```bash
-python3 esc_calibrate.py
+python3 pi/esc_calibrate.py
 ```
 
 ## Running it
 
 Keep the wheels off the ground until steering and stopping are verified.
 
-1. Pi, terminal 1: start the camera stream (`cam.py`), served at `http://<pi-ip>:8000/video`.
-2. Pi, terminal 2: `python3 pi_drive.py`. Wait for `Armed!`, then switch the ESC on.
-3. Laptop, on the Pi's hotspot: `python3 autonomy.py`. The Pi's address is set by `PI` at the top (default `10.42.0.1`).
+1. Pi, terminal 1: `python3 pi/cam.py`. The video is served at `http://<pi-ip>:8000/video`.
+2. Pi, terminal 2: `python3 pi/pi_drive.py`. Wait for `Armed!`, then switch the ESC on.
+3. Laptop, on the Pi's hotspot: `python3 laptop/autonomy.py`. The Pi's address is set by `PI` at the top (default `10.42.0.1`).
 4. Click the video window and use the keys:
 
 | Key | Action |
@@ -116,7 +121,7 @@ Keep the wheels off the ground until steering and stopping are verified.
 
 After pressing `2` the rover drives itself.
 
-To drive by hand instead, set `UDP_IP` in `laptop_controller.py` to the Pi's address and run it in place of `autonomy.py`.
+To drive by hand instead, set `UDP_IP` in `laptop/laptop_controller.py` to the Pi's address and run it in place of `laptop/autonomy.py`.
 
 ### Tuning
 
@@ -165,8 +170,7 @@ An earlier YOLOv8n (3.0M parameters) was trained in Colab on 17 images. It is sm
 
 ## Known issues
 
-- `cam.py` isn't in this repo yet, so the camera step can't be reproduced from here.
 - `best.pt` mistakes bicycles and some indoor scenes for RC cars (see above).
 - `laptop_controller.py` still has an old hard-coded Pi address.
-- `pi_receiver.py` has no timeout, sends full throttle on `W`, and overwrites `dataset.csv` on every run. Use `pi_drive.py` for driving.
+- `legacy/pi_receiver.py` has no timeout and sends full throttle on `W`. Use `pi/pi_drive.py` for driving.
 - The TF-Luna can't measure below about 20 cm, so the final push will need fixed timing or another sensor.
