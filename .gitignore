@@ -2,3 +2,8 @@ __pycache__/
 *.pyc
 .DS_Store
 .venv/
+dataset/
+
+# regenerable / backups
+colab/*.zip
+laptop/best_old.pt
