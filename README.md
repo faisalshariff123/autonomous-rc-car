@@ -45,7 +45,7 @@ The Pi Zero 2W is too slow to run YOLO at a useful rate, so detection and contro
 | Target not seen for 0.4 s | Laptop | Neutral |
 | Target is close | Laptop | Motor off, wheels stay on target |
 | No command for 0.4 s | Pi | Neutral |
-| Throttle above 1650 µs (30%) | Pi | Clamped |
+| Throttle above 1750 µs (50%) | Pi | Clamped |
 
 There is **no obstacle detection yet**. The rover only reacts to its target.
 

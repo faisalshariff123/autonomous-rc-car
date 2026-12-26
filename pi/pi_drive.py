@@ -5,10 +5,10 @@ import socket, time
 import board, busio, adafruit_pca9685
 
 STEER_CENTER, STEER_MIN, STEER_MAX = 1600, 1000, 2000
-THR_NEUTRAL, THR_MIN, THR_MAX = 1500, 1300, 1650      # THR_MAX is the hard speed limit
+THR_NEUTRAL, THR_MIN, THR_MAX = 1500, 1300, 1750      # THR_MAX is the hard speed limit
 TIMEOUT = 0.4                                         # seconds without a command -> stop
 STEER_KEYS = {"L": 2000, "R": 1000, "N": STEER_CENTER}
-THR_KEYS = {"F": 1580, "B": 1300, "N": THR_NEUTRAL}
+THR_KEYS = {"F": 1640, "B": 1300, "N": THR_NEUTRAL}
 
 pwm = adafruit_pca9685.PCA9685(busio.I2C(board.SCL, board.SDA))
 pwm.frequency = 50
