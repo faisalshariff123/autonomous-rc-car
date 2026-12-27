@@ -1,10 +1,10 @@
 # Rescue Rover
 
-An autonomous RC car that finds a stuck RC car and, eventually, pushes it free. A Raspberry Pi on the car streams video to a laptop, YOLOv8 finds the target, and a PD controller steers the rover to it.
+An autonomous RC car that finds a stuck RC car, drives to it and pushes it free. A Raspberry Pi on the car streams video to a laptop, YOLOv8 finds the target, and a PD controller steers the rover to it.
 
 > **Status: in progress.**
-> - **Working on the real car:** the autonomous follow loop (detect, steer, drive to the target, stop), manual WASD driving, steering over WiFi, ESC calibration, live camera stream, TF-Luna LiDAR readings.
-> - **Not built yet:** using the LiDAR while driving, searching for the target, pushing it free.
+> - **Working on the real car:** pushing a stuck car free, the autonomous follow loop (detect, steer, drive to the target, stop), manual WASD driving, steering over WiFi, ESC calibration, live camera stream, TF-Luna LiDAR readings.
+> - **Not built yet:** using the LiDAR while driving, searching for the target.
 
 ## How it works
 
@@ -190,11 +190,12 @@ To retrain: record frames, run `prelabel.py`, label in Roboflow, export YOLOv8, 
 - [ ] Add car-free images, split by recording session
 - [ ] LiDAR distance in the loop, plus obstacle stop
 - [ ] Search when no target is visible
-- [ ] Follow only `RC_Car_Stuck`, then push it free
+- [x] Push the stuck car free
+- [ ] Follow only `RC_Car_Stuck`
 - [ ] Port the Pi-side code to C/C++
 
 ## Known issues
 
 - The new `best.pt` has only been tested on one car, and the test split is optimistic (see above).
 - `legacy/pi_receiver.py` has no timeout and sends full throttle on `W`. Use `pi/pi_drive.py` for driving.
-- The TF-Luna can't measure below about 20 cm, so the final push will need fixed timing or another sensor.
+- The TF-Luna can't measure below about 20 cm, so it can't measure distance during the final push.
