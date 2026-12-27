@@ -28,15 +28,11 @@ Rescue Rover: an autonomous RC car that finds a stuck RC car, drives to it and b
 
 ## PR instructions
 
-- Commit as `faisalshariff123 <recoveryyyyy03@gmail.com>` (set in this repo's git config). Other emails link to a different GitHub account.
 - Push over SSH (`git@github.com:faisalshariff123/autonomous-rc-car.git`). Run `git pull` first; changes are sometimes pushed from elsewhere.
 - Don't commit `dataset/`, `runs/`, `colab/*.zip` or `laptop/best_old.pt` (all in `.gitignore`). `laptop/best.pt` is committed; replace it only with a model that has been compared against the old one.
-- Keep `README.md` in sync: status, controls, file list, roadmap and the model section.
-- Don't force-push or rewrite history unless the user asks.
-
 ## Security
 
-- Make sure that the Raspberry Pi has a password-secured hotspot (WPA2/WPA3, not open). Anyone on the hotspot can send UDP commands to port 5005 and drive the car.
+- Make sure that the raspberry pi on the car has a password secured hotspot . or else anyone on the hotspot can send UDP commands to port 5005 and drive the car.
 - Change the Pi's default login password and keep SSH to the hotspot only.
-- Never commit keys, tokens or passwords: the AnythingLLM API key, GitHub tokens and SSH private keys stay out of the repo.
+- Never commit keys, tokens or passwords: GitHub tokens and SSH private keys stay out of the repo.
 - Keep the throttle clamp in `pi/pi_drive.py` and the command timeout on the Pi; they are the safety net when WiFi drops.
