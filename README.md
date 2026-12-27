@@ -36,7 +36,7 @@ The Pi Zero 2W is too slow to run YOLO at a useful rate, so detection and contro
    - when YOLO misses, an OpenCV MIL tracker follows the last box for up to 1 s (`TRACK_HOLD`)
 3. **Measure the error.** `error = (box_center - frame_center) / (frame_width / 2)`, from -1 (left edge) to +1 (right edge), smoothed between frames.
 4. **Steer.** `steer = KP * error + KD * d(error)/dt`, clamped to ±1 and mapped to 1200-2000 µs around a 1600 µs center.
-5. **Drive or stop.** Drive forward at a fixed speed (1640 µs) until the box fills 80% of the frame height (`STOP_SIZE`), then stop.
+5. **Drive or stop.** Drive forward at a fixed speed (1640 µs) until the box fills 80% of the frame height (`STOP_SIZE`), then stop. The rover bumps into the car before it comes to a stop, and that bump is what pushes it free. There is no separate push step in the code.
 6. **Send** `steer_us,throttle_us` to the Pi on every pass, even when stopped.
 
 ### Safety stops
@@ -198,4 +198,4 @@ To retrain: record frames, run `prelabel.py`, label in Roboflow, export YOLOv8, 
 
 - The new `best.pt` has only been tested on one car, and the test split is optimistic (see above).
 - `legacy/pi_receiver.py` has no timeout and sends full throttle on `W`. Use `pi/pi_drive.py` for driving.
-- The TF-Luna can't measure below about 20 cm, so it can't measure distance during the final push.
+- The TF-Luna can't measure below about 20 cm, so it can't measure the last stretch before the bump.
