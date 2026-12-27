@@ -1,4 +1,5 @@
 # Rescue Rover
+<img width="454" height="741" alt="Screenshot 2026-12-28 at 12 03 33 AM" src="https://github.com/user-attachments/assets/1686280f-43bf-4648-9312-bba846c3d2b4" />
 
 An autonomous RC car that finds a stuck RC car, drives to it and pushes it free. A Raspberry Pi on the car streams video to a laptop, YOLOv8 finds the target, and a PD controller steers the rover to it.
 
