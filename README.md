@@ -4,7 +4,7 @@
 An autonomous RC car that finds a stuck RC car, drives to it and pushes it free. A Raspberry Pi on the car streams video to a laptop, YOLOv8 finds the target, and a PD controller steers the rover to it.
 
 > **Status: in progress.**
-> - **Working on the real car:** pushing a stuck car free, the autonomous follow loop (detect, steer, drive to the target, stop), manual WASD driving, steering over WiFi, ESC calibration, live camera stream, TF-Luna LiDAR readings.
+> - **Working on the real car:** object detection, pushing a stuck car free, the autonomous follow loop (detect, steer, drive to the target, stop), manual WASD driving, steering over WiFi, ESC calibration, live camera stream, TF-Luna LiDAR readings.
 > - **Not built yet:** using the LiDAR while driving, searching for the target.
 
 ## How it works
