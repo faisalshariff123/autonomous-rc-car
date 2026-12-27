@@ -3,8 +3,7 @@
 An autonomous RC car that finds a stuck RC car and, eventually, pushes it free. A Raspberry Pi on the car streams video to a laptop, YOLOv8 finds the target, and a PD controller steers the rover to it.
 
 > **Status: in progress.**
-> - **Working on the hardware:** steering over WiFi, ESC calibration, live camera stream, TF-Luna LiDAR readings.
-> - **Written, tested only in simulation:** the autonomous follow loop (detect, steer, approach, stop).
+> - **Working on the real car:** the autonomous follow loop (detect, steer, drive to the target, stop), manual WASD driving, steering over WiFi, ESC calibration, live camera stream, TF-Luna LiDAR readings.
 > - **Not built yet:** using the LiDAR while driving, searching for the target, pushing it free.
 
 ## How it works
@@ -12,8 +11,8 @@ An autonomous RC car that finds a stuck RC car and, eventually, pushes it free. 
 ```
  Raspberry Pi Zero 2W (on the car)              Laptop
  ┌──────────────────────────────┐     ┌──────────────────────────────┐
- │ cam.py       Pi camera ──────┼────►│ autonomy.py                  │
- │              HTTP :8000/video│     │   YOLOv8s finds the RC car   │
+ │ pi_streamer  Pi camera ──────┼────►│ autonomy.py                  │
+ │ (service)   HTTP :8000/stream│     │   YOLOv8s finds the RC car   │
  │                              │     │   PD controller ► steering   │
  │ pi_drive.py ◄────────────────┼─────┤   box size ► drive or stop   │
  │   │          UDP :5005       │     └──────────────────────────────┘
@@ -29,11 +28,15 @@ The Pi Zero 2W is too slow to run YOLO at a useful rate, so detection and contro
 
 ### The control loop (`autonomy.py`)
 
-1. **Grab the newest frame.** Older frames are dropped so the car never reacts to stale video.
-2. **Detect.** Run YOLO and keep the most confident RC car box.
+1. **Grab the newest frame.** A custom MJPEG reader keeps only the newest complete JPEG, so the car never reacts to stale video.
+2. **Detect.** Run YOLO (CUDA, with test-time augmentation) and pick a target:
+   - a new target needs confidence 0.25 (`ACQUIRE_CONF`); the one already being followed is kept down to 0.20 (`TRACK_CONF`)
+   - boxes that overlap the last target (IoU) are preferred, so it doesn't hop between cars
+   - boxes taller than they are wide, or that don't reach the bottom half of the picture, are rejected (doors, walls, furniture)
+   - when YOLO misses, an OpenCV MIL tracker follows the last box for up to 1 s (`TRACK_HOLD`)
 3. **Measure the error.** `error = (box_center - frame_center) / (frame_width / 2)`, from -1 (left edge) to +1 (right edge), smoothed between frames.
 4. **Steer.** `steer = KP * error + KD * d(error)/dt`, clamped to ±1 and mapped to 1200-2000 µs around a 1600 µs center.
-5. **Drive or stop.** Drive forward at a fixed speed until the box fills 55% of the frame height, then stop.
+5. **Drive or stop.** Drive forward at a fixed speed (1640 µs) until the box fills 80% of the frame height (`STOP_SIZE`), then stop.
 6. **Send** `steer_us,throttle_us` to the Pi on every pass, even when stopped.
 
 ### Safety stops
@@ -41,7 +44,7 @@ The Pi Zero 2W is too slow to run YOLO at a useful rate, so detection and contro
 | Condition | Where | Result |
 |---|---|---|
 | Space bar, or not started yet | Laptop | Neutral |
-| No new video for 0.4 s | Laptop | Neutral |
+| No new video for 1 s | Laptop | Neutral |
 | Target not seen for 0.4 s | Laptop | Neutral |
 | Target is close | Laptop | Motor off, wheels stay on target |
 | No command for 0.4 s | Pi | Neutral |
@@ -67,14 +70,19 @@ The PCA9685 chip runs on 3.3 V from the Pi. The servo is powered separately by t
 
 ```
 laptop/                    run on the laptop
-├── autonomy.py            detection, steering, throttle, on-screen overlay
-├── laptop_controller.py   manual WASD driving
+├── autonomy.py            detection, tracking, steering, throttle, manual mode, recording, overlay
+├── laptop_controller.py   standalone manual WASD driving
+├── prelabel.py            draws first-guess boxes on recorded frames for labelling
+├── train.py               local retraining (Colab is used instead, see below)
 └── best.pt                YOLOv8s weights used by autonomy.py
+colab/
+└── train_colab.ipynb      retrains best.pt on Google Colab
 pi/                        run on the Raspberry Pi
-├── cam.py                 camera stream on port 8000
+├── cam.py                 standalone camera stream (the Pi normally runs the pi-streamer service instead)
 ├── pi_drive.py            UDP commands to servo and ESC pulses, with timeout and speed cap
 ├── esc_calibrate.py       step-by-step ESC throttle calibration
-└── pca_min_test.py        PCA9685 sanity check
+├── pca_min_test.py        PCA9685 sanity check
+└── throttle_test.py       steps the throttle up to find the motor's dead zone
 data/
 └── dataset.csv            logged manual-driving commands
 legacy/                    replaced, kept for reference
@@ -87,8 +95,10 @@ legacy/                    replaced, kept for reference
 **Laptop** (install while online, the Pi's hotspot has no internet):
 
 ```bash
-pip install ultralytics opencv-python pygame
+./install_laptop.sh
 ```
+
+This installs `ultralytics`, `opencv-python` and `pygame-ce`. YOLO uses CUDA if an NVIDIA GPU is available. Don't enable FP16: on a GTX 1650 it stops the model detecting anything.
 
 **Pi:** enable I²C in `sudo raspi-config`, check that `i2cdetect -y 1` shows `40`, then install the PCA9685 library:
 
@@ -106,22 +116,27 @@ python3 pi/esc_calibrate.py
 
 Keep the wheels off the ground until steering and stopping are verified.
 
-1. Pi, terminal 1: `python3 pi/cam.py`. The video is served at `http://<pi-ip>:8000/video`.
-2. Pi, terminal 2: `python3 pi/pi_drive.py`. Wait for `Armed!`, then switch the ESC on.
+1. Pi: the `pi-streamer` systemd service starts the camera at boot and serves 640x480 at 15 fps on `http://<pi-ip>:8000/stream`. Higher resolutions lag over the Pi's WiFi.
+2. Pi: `python3 pi_drive.py`. Wait for `Armed!`, then switch the ESC on.
 3. Laptop, on the Pi's hotspot: `python3 laptop/autonomy.py`. The Pi's address is set by `PI` at the top (default `10.42.0.1`).
 4. Click the video window and use the keys:
 
 | Key | Action |
 |---|---|
 | `1` | Steering only, motor off |
-| `2` | Steering and throttle |
+| `2` | Steering and throttle (drives itself) |
+| `3` | Manual driving with `W` `A` `S` `D`, works without video |
 | `Space` | Stop |
 | `+` / `-` | Speed up / down by 2% |
+| `R` | Start / stop recording training frames to `dataset/raw/` |
+| `X` | Test-time augmentation on / off |
+| `E` | Low-light boost on / off (lowers confidence with this model) |
+| `F` | Rotate the video 180° |
 | `q` | Quit |
 
-After pressing `2` the rover drives itself.
+The overlay shows the mode and state, steering error and output, video fps and worst frame gap, YOLO time, and how often the target was seen by YOLO versus the tracker. Green boxes are YOLO, yellow is the tracker, grey are rejected detections.
 
-To drive by hand instead, set `UDP_IP` in `laptop/laptop_controller.py` to the Pi's address and run it in place of `laptop/autonomy.py`.
+`laptop/laptop_controller.py` still works for plain manual driving.
 
 ### Tuning
 
@@ -132,26 +147,33 @@ Constants are at the top of `autonomy.py`.
 | Weaves left and right | Lower `KP` |
 | Turns too slowly | Raise `KP` |
 | Stops too early / too late | Raise / lower `STOP_SIZE` |
-| Chases things that aren't RC cars | Raise `CONF` |
+| Chases things that aren't RC cars | Raise `ACQUIRE_CONF` |
+| Loses the car between detections | Raise `TRACK_HOLD`, lower `TRACK_CONF` |
 | Steers away from the target | Flip the sign of `SPAN * steer` |
 
 ## Detection model
 
-`best.pt` is a YOLOv8s (11.1M parameters, 28.6 GFLOPs, 22.5 MB) trained on Roboflow in September 2026 with three classes: `RC Car`, `RC_Car_Stuck` and `toy-car`. The follow loop currently accepts all three.
+`best.pt` is a YOLOv8s (11.1M parameters, 22.5 MB) with three classes: `RC Car`, `RC_Car_Stuck` and `toy-car`. The follow loop accepts all three.
 
-**It isn't reliable yet.** The metrics stored in the file are near perfect (mAP50 0.995, mAP50-95 0.981), but a spot check on photos from outside the dataset shows false positives:
+**Retrained in December 2026.** The first model was trained mostly on top-down photos and missed the car about 80% of the time from the rover's floor-level camera. To fix it:
 
-| Image | Result |
-|---|---|
-| RC car | `RC Car`, 0.97 |
-| Bicycle, two photos | `RC Car`, 0.89-0.93 |
-| Bedroom with no RC car, from the rover's camera | `RC Car`, 0.66 |
+1. Frames were recorded from the rover's own camera with `R` in `autonomy.py`.
+2. `prelabel.py` drew first-guess boxes with the old model.
+3. The boxes were corrected in Roboflow and merged with the old data: 429 images, split 70/20/10 (313 train / 77 valid / 39 test). Polygon labels were converted to boxes.
+4. `colab/train_colab.ipynb` fine-tuned the old weights on old and new data together, with a low learning rate (`lr0=0.001`) so the model keeps what it already knew. 50 epochs on a T4.
 
-The likely causes are that the model has seen few or no images without a car, and that the scores come from frames very similar to the training set. An earlier dataset version (199 train / 56 val / 29 test) was split frame by frame, so neighbouring video frames landed in both train and test.
+Test split, mAP50-95:
 
-**Until it is retrained,** set `CONF` to about 0.85 and keep bicycles out of view.
+| Class | Old model | New model |
+|---|---|---|
+| RC Car | 0.27 | 0.87 |
+| RC_Car_Stuck | 0.63 | 0.93 |
+| toy-car | 0.99 | 0.98 |
+| **All** | **0.63** | **0.93** |
 
-An earlier YOLOv8n (3.0M parameters) was trained in Colab on 17 images. It is smaller and faster, but its validation set had only 4 images.
+The new scores are optimistic: neighbouring frames from the same recordings land in both train and test. The real check is the overlay's `seen: yolo X%` line on live runs. The previous model is in git history.
+
+To retrain: record frames, run `prelabel.py`, label in Roboflow, export YOLOv8, zip it with `best.pt` and run the Colab notebook.
 
 ## Roadmap
 
@@ -160,9 +182,12 @@ An earlier YOLOv8n (3.0M parameters) was trained in Colab on 17 images. It is sm
 - [x] TF-Luna LiDAR reading on the Pi
 - [x] Live camera stream to the laptop
 - [x] Proportional steering and throttle commands with a timeout failsafe
-- [x] Follow loop: detect, PD steering, approach, stop (simulation)
-- [ ] Follow loop on the car, tune the gains
-- [ ] Retrain with car-free images, split by recording session
+- [x] Follow loop: detect, PD steering, approach, stop
+- [x] Follow loop on the car
+- [x] Target tracking, false-positive filters, manual mode, frame recording
+- [x] Retrain on floor-level frames from the rover's camera
+- [ ] Tune the gains, record the other cars
+- [ ] Add car-free images, split by recording session
 - [ ] LiDAR distance in the loop, plus obstacle stop
 - [ ] Search when no target is visible
 - [ ] Follow only `RC_Car_Stuck`, then push it free
@@ -170,7 +195,6 @@ An earlier YOLOv8n (3.0M parameters) was trained in Colab on 17 images. It is sm
 
 ## Known issues
 
-- `best.pt` mistakes bicycles and some indoor scenes for RC cars (see above).
-- `laptop_controller.py` still has an old hard-coded Pi address.
+- The new `best.pt` has only been tested on one car, and the test split is optimistic (see above).
 - `legacy/pi_receiver.py` has no timeout and sends full throttle on `W`. Use `pi/pi_drive.py` for driving.
 - The TF-Luna can't measure below about 20 cm, so the final push will need fixed timing or another sensor.
