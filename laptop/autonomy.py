@@ -28,7 +28,7 @@ AUGMENT = True        # test-time augmentation: tested +0.14 confidence on the r
 KP, KD = 0.8, 0.08    # steering gains: KP = how hard it turns, KD = damping
 SMOOTH = 0.5          # 1 = no smoothing, lower = smoother but slower to react
 DEADBAND = 0.05       # close enough to center, go straight
-STOP_SIZE = 0.8       # stop when the box is this tall (fraction of the picture); original was 0.55
+STOP_SIZE = 0.25       # stop when the box is this tall (fraction of the picture); original was 0.55
 LOST_AFTER = 0.4      # seconds without seeing the car before stopping
 VIDEO_LOST_AFTER = 1.0  # seconds without a new frame before stopping (WiFi video stutters)
 CENTER, SPAN = 1600, 400              # steering: 2000 = full left, 1200 = right
